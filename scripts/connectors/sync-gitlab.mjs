@@ -13,6 +13,7 @@ import { loadTeamSources } from "./lib/config.mjs";
 import { postEvent } from "./lib/ingest.mjs";
 import { refreshTeamBrain } from "./lib/brain.mjs";
 import { warnIfPipelineDown } from "./lib/pipeline.mjs";
+import { areaFor, isAiAssisted, DEFAULT_AI_LABELS } from "./lib/signals.mjs";
 
 loadEnv();
 
@@ -97,10 +98,11 @@ function mrBlocked(mr) {
   });
 }
 
-function normalizeMr(mr, projectPath, person) {
+function normalizeMr(mr, projectPath, person, ctx) {
   return {
     source: "gitlab",
     event_type: "pr",
+    dedupe_key: `gitlab:mr:${projectPath}!${mr.iid}`,
     actor_id: person.id,
     actor_name: person.name,
     title: mr.title,
@@ -110,14 +112,17 @@ function normalizeMr(mr, projectPath, person) {
     url: mr.web_url,
     action: mrAction(mr),
     merged_at: mr.merged_at ?? null,
+    opened_at: mr.created_at ?? null,
     draft: Boolean(mr.draft || mr.work_in_progress),
     blocked: mrBlocked(mr),
     updated_at: mr.updated_at,
+    area: areaFor(projectPath, ctx.areas),
+    ai_assisted: isAiAssisted(mr.labels ?? [], ctx.aiLabels),
   };
 }
 
 async function syncProject(projectPath, token, host, byGitlab, options) {
-  const { syncDays } = options;
+  const { syncDays, ctx } = options;
   let posted = 0;
   let skipped = 0;
 
@@ -134,7 +139,7 @@ async function syncProject(projectPath, token, host, byGitlab, options) {
       continue;
     }
 
-    const payload = normalizeMr(mr, projectPath, author);
+    const payload = normalizeMr(mr, projectPath, author, ctx);
     await postEvent(payload, { dryRun });
     posted++;
     console.log(`  ✓ MR !${mr.iid} — ${author.name}`);
@@ -151,6 +156,10 @@ async function main() {
   const host =
     process.env.GITLAB_HOST ?? gitlabConfig.host ?? "https://gitlab.com";
   const syncDays = gitlabConfig.sync_days ?? 14;
+  const ctx = {
+    areas: sources.areas ?? {},
+    aiLabels: sources.ai_assisted_labels ?? DEFAULT_AI_LABELS,
+  };
 
   if (projects.length === 0) {
     console.error(
@@ -181,7 +190,7 @@ async function main() {
       token,
       host,
       byGitlab,
-      { syncDays },
+      { syncDays, ctx },
     );
     totalPosted += posted;
     totalSkipped += skipped;

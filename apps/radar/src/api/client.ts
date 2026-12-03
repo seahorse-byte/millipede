@@ -50,6 +50,53 @@ export interface PullRequest {
   blocked?: boolean;
 }
 
+export type FreshnessStatus = "fresh" | "stale" | "empty";
+export type OverallFreshness = "fresh" | "partial" | "blocked" | "unknown";
+
+/** One ingestion stream, `source:event_type` (e.g. `github:pr`, `github:ci`). */
+export interface SourceFreshness {
+  stream: string;
+  status: FreshnessStatus;
+  expected: boolean;
+  events: number;
+  latest_at: string | null;
+  age_hours: number | null;
+}
+
+export interface SourceFreshnessResponse {
+  overall: OverallFreshness;
+  stale_hours: number;
+  expected_sources: string[];
+  sources: SourceFreshness[];
+}
+
+export interface SignalMetric {
+  id: string;
+  label: string;
+  unit: "count" | "ratio" | "hours" | "days";
+  value: number | null;
+  sample: number;
+  note: string | null;
+}
+
+export interface ManagerQuestion {
+  id: string;
+  title: string;
+  question: string;
+  status: "ok" | "parked";
+  metrics: SignalMetric[];
+}
+
+export interface ManagerQuestionsResponse {
+  window_days: number;
+  coverage: {
+    area_coverage: number | null;
+    area_coverage_sample: number;
+    sources_in_window: { stream: string; events: number }[];
+  };
+  questions: ManagerQuestion[];
+}
+
 export interface LiveEvent {
   id: string;
   source: string;
@@ -91,6 +138,32 @@ export async function fetchDirectReports(): Promise<DirectReport[]> {
   });
   if (!response.ok) {
     return [];
+  }
+  return response.json();
+}
+
+export async function fetchSourceFreshness(
+  staleHours?: number,
+): Promise<SourceFreshnessResponse> {
+  const qs = staleHours ? `?stale_hours=${encodeURIComponent(String(staleHours))}` : "";
+  const response = await fetch(`${apiBase}/api/source-freshness${qs}`, {
+    headers: authHeaders(),
+  });
+  if (!response.ok) {
+    throw new Error(`source freshness request failed (${response.status})`);
+  }
+  return response.json();
+}
+
+export async function fetchManagerQuestions(
+  days: number,
+): Promise<ManagerQuestionsResponse> {
+  const response = await fetch(
+    `${apiBase}/api/manager/questions?days=${encodeURIComponent(String(days))}`,
+    { headers: authHeaders() },
+  );
+  if (!response.ok) {
+    throw new Error(`manager questions request failed (${response.status})`);
   }
   return response.json();
 }

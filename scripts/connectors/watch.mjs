@@ -34,13 +34,24 @@ function enabledConnectors(sources) {
   if ((sources.github?.repos ?? []).length > 0 && process.env.GITHUB_TOKEN) {
     list.push("github");
   }
-  // Stubs skipped until tokens + config present
   if ((sources.gitlab?.projects ?? []).length > 0 && process.env.GITLAB_TOKEN) {
     list.push("gitlab");
   }
-  if ((sources.jira?.projects ?? []).length > 0 && process.env.JIRA_API_TOKEN) {
+  const hasCiRepos =
+    ((sources.github?.repos ?? []).length > 0 && process.env.GITHUB_TOKEN) ||
+    ((sources.gitlab?.projects ?? []).length > 0 && process.env.GITLAB_TOKEN);
+  if (hasCiRepos) {
+    list.push("ci");
+  }
+  const jiraScoped =
+    (sources.jira?.projects ?? []).length > 0 || Boolean(sources.jira?.jql);
+  if (jiraScoped && process.env.JIRA_API_TOKEN && process.env.JIRA_EMAIL) {
     list.push("jira");
   }
+  if (sources.adr?.dir) {
+    list.push("adr");
+  }
+  // Slack remains a stub until channels + SLACK_BOT_TOKEN are configured
   if ((sources.slack?.channels ?? []).length > 0 && process.env.SLACK_BOT_TOKEN) {
     list.push("slack");
   }

@@ -9,6 +9,12 @@ import { loadTeamSources } from "./lib/config.mjs";
 import { postEvent } from "./lib/ingest.mjs";
 import { refreshTeamBrain } from "./lib/brain.mjs";
 import { warnIfPipelineDown } from "./lib/pipeline.mjs";
+import {
+  areaFor,
+  isAiAssisted,
+  normalizeReviewState,
+  DEFAULT_AI_LABELS,
+} from "./lib/signals.mjs";
 
 loadEnv();
 
@@ -94,10 +100,11 @@ function prBlocked(pr) {
   });
 }
 
-function normalizePr(pr, repo, person) {
+function normalizePr(pr, repo, person, ctx) {
   return {
     source: "github",
     event_type: "pr",
+    dedupe_key: `github:pr:${repo}#${pr.number}`,
     actor_id: person.id,
     actor_name: person.name,
     title: pr.title,
@@ -107,17 +114,20 @@ function normalizePr(pr, repo, person) {
     url: pr.html_url,
     action: prAction(pr),
     merged_at: pr.merged_at ?? null,
+    opened_at: pr.created_at ?? null,
     draft: Boolean(pr.draft),
     blocked: prBlocked(pr),
     updated_at: pr.updated_at,
+    area: areaFor(repo, ctx.areas),
+    ai_assisted: isAiAssisted(pr.labels ?? [], ctx.aiLabels),
   };
 }
 
-function normalizeReview(review, pr, repo, person) {
-  const stateLabel = review.state?.toLowerCase() ?? "reviewed";
+function normalizeReview(review, pr, repo, person, ctx) {
   return {
     source: "github",
     event_type: "activity",
+    dedupe_key: `github:review:${repo}#${pr.number}:${review.id}`,
     actor_id: person.id,
     actor_name: person.name,
     title: `${review.state} PR #${pr.number}: ${pr.title}`,
@@ -125,11 +135,14 @@ function normalizeReview(review, pr, repo, person) {
     pr_number: pr.number,
     url: pr.html_url,
     action: "reviewed",
+    review_state: normalizeReviewState(review.state),
+    area: areaFor(repo, ctx.areas),
+    ai_assisted: isAiAssisted(pr.labels ?? [], ctx.aiLabels),
   };
 }
 
 async function syncRepo(repo, token, byGithub, options) {
-  const { syncDays, includeReviews } = options;
+  const { syncDays, includeReviews, ctx } = options;
   let posted = 0;
   let skipped = 0;
 
@@ -160,7 +173,7 @@ async function syncRepo(repo, token, byGithub, options) {
       continue;
     }
 
-    const payload = normalizePr(pr, repo, author);
+    const payload = normalizePr(pr, repo, author, ctx);
     await postEvent(payload, { dryRun });
     posted++;
     console.log(`  ✓ PR #${pr.number} — ${author.name}`);
@@ -191,7 +204,7 @@ async function syncRepo(repo, token, byGithub, options) {
           continue;
         }
 
-        const reviewPayload = normalizeReview(review, pr, repo, reviewer);
+        const reviewPayload = normalizeReview(review, pr, repo, reviewer, ctx);
         await postEvent(reviewPayload, { dryRun });
         posted++;
         console.log(`  ✓ review on #${pr.number} — ${reviewer.name} (${review.state})`);
@@ -209,6 +222,10 @@ async function main() {
   const repos = githubConfig.repos ?? [];
   const syncDays = githubConfig.sync_days ?? 14;
   const includeReviews = githubConfig.include_reviews ?? true;
+  const ctx = {
+    areas: sources.areas ?? {},
+    aiLabels: sources.ai_assisted_labels ?? DEFAULT_AI_LABELS,
+  };
 
   if (repos.length === 0) {
     console.error(
@@ -237,6 +254,7 @@ async function main() {
       const { posted, skipped, outcome } = await syncRepo(repo, token, byGithub, {
         syncDays,
         includeReviews,
+        ctx,
       });
       totalPosted += posted;
       totalSkipped += skipped;

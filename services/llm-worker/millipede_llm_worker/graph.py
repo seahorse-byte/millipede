@@ -100,4 +100,24 @@ def enrich_raw_event(raw: dict[str, Any]) -> dict[str, Any]:
     if blocked is not None:
         out["pr_blocked"] = bool(blocked)
 
+    for key in MANAGER_SIGNAL_KEYS:
+        value = pick(key)
+        if value is not None:
+            out[key] = bool(value) if key == "ai_assisted" else value
+
     return out
+
+
+# Manager-question signals: connectors put these in the payload; they are
+# passed through to the analyzer as top-level columns.
+MANAGER_SIGNAL_KEYS = (
+    "dedupe_key",
+    "area",
+    "ai_assisted",
+    "review_state",
+    "ci_status",
+    "branch",
+    "opened_at",
+    "resolved_at",
+    "issue_status_category",
+)

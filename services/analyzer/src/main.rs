@@ -1,3 +1,5 @@
+mod manager_signals;
+mod signal_math;
 mod telemetry;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::extract::{Query, State};
@@ -21,8 +23,8 @@ use tower_http::cors::{Any, CorsLayer};
 use tracing::{error, info, warn};
 
 #[derive(Clone)]
-struct AppState {
-    pool: PgPool,
+pub(crate) struct AppState {
+    pub(crate) pool: PgPool,
     redis: Option<redis::Client>,
     kafka_topic: String,
     direct_reports: Vec<DirectReport>,
@@ -145,6 +147,16 @@ struct RawEvent {
     pr_draft: Option<bool>,
     pr_blocked: Option<bool>,
     pr_updated_at: Option<String>,
+    /// Stable connector key; repeated polls upsert the same row instead of duplicating.
+    dedupe_key: Option<String>,
+    area: Option<String>,
+    ai_assisted: Option<bool>,
+    review_state: Option<String>,
+    ci_status: Option<String>,
+    branch: Option<String>,
+    opened_at: Option<String>,
+    resolved_at: Option<String>,
+    issue_status_category: Option<String>,
 }
 
 async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
@@ -292,6 +304,17 @@ async fn ensure_schema(pool: &PgPool) {
         "CREATE INDEX IF NOT EXISTS idx_team_events_actor_id ON team_events(actor_id)",
         "CREATE INDEX IF NOT EXISTS idx_team_events_event_type ON team_events(event_type)",
         "CREATE INDEX IF NOT EXISTS idx_team_events_pr ON team_events(event_type, repo, pr_number) WHERE event_type = 'pr'",
+        "ALTER TABLE team_events ADD COLUMN IF NOT EXISTS dedupe_key TEXT",
+        "ALTER TABLE team_events ADD COLUMN IF NOT EXISTS area TEXT",
+        "ALTER TABLE team_events ADD COLUMN IF NOT EXISTS ai_assisted BOOLEAN DEFAULT FALSE",
+        "ALTER TABLE team_events ADD COLUMN IF NOT EXISTS review_state TEXT",
+        "ALTER TABLE team_events ADD COLUMN IF NOT EXISTS ci_status TEXT",
+        "ALTER TABLE team_events ADD COLUMN IF NOT EXISTS branch TEXT",
+        "ALTER TABLE team_events ADD COLUMN IF NOT EXISTS opened_at TEXT",
+        "ALTER TABLE team_events ADD COLUMN IF NOT EXISTS resolved_at TEXT",
+        "ALTER TABLE team_events ADD COLUMN IF NOT EXISTS issue_status_category TEXT",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_team_events_dedupe_key ON team_events(dedupe_key) WHERE dedupe_key IS NOT NULL",
+        "CREATE INDEX IF NOT EXISTS idx_team_events_event_source ON team_events(event_type, source)",
     ];
     for sql in statements {
         if let Err(err) = sqlx::query(sql).execute(pool).await {
@@ -493,18 +516,22 @@ async fn events_stream(
     ))
 }
 
-async fn persist_event(pool: &PgPool, event: &RawEvent) -> Result<(), sqlx::Error> {
-    let _latency = telemetry::LatencyGuard::store();
-    let payload_json = event.payload.to_string();
-    sqlx::query(
-        r#"
+/// Upsert target is `{conflict}`: keyed connector events upsert on `dedupe_key`
+/// so repeated polls update one row; legacy events upsert on `id`.
+const PERSIST_EVENT_SQL: &str = r#"
         INSERT INTO team_events (
             id, source, payload_json, sentiment, risk_score, enriched_at, created_at,
             actor_id, actor_name, title, event_type, repo, pr_number, pr_state, url,
-            merged_at, pr_draft, pr_blocked, pr_updated_at
+            merged_at, pr_draft, pr_blocked, pr_updated_at,
+            dedupe_key, area, ai_assisted, review_state, ci_status, branch,
+            opened_at, resolved_at, issue_status_category
         )
-        VALUES ($1, $2, $3, $4, $5, $6, NOW()::TEXT, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
-        ON CONFLICT (id) DO UPDATE SET
+        VALUES (
+            $1, $2, $3, $4, $5, $6, NOW()::TEXT, $7, $8, $9, $10, $11, $12, $13, $14,
+            $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27
+        )
+        ON CONFLICT {conflict} DO UPDATE SET
+            payload_json = EXCLUDED.payload_json,
             sentiment = EXCLUDED.sentiment,
             risk_score = EXCLUDED.risk_score,
             enriched_at = EXCLUDED.enriched_at,
@@ -519,29 +546,56 @@ async fn persist_event(pool: &PgPool, event: &RawEvent) -> Result<(), sqlx::Erro
             merged_at = EXCLUDED.merged_at,
             pr_draft = EXCLUDED.pr_draft,
             pr_blocked = EXCLUDED.pr_blocked,
-            pr_updated_at = EXCLUDED.pr_updated_at
-        "#,
-    )
-    .bind(&event.id)
-    .bind(&event.source)
-    .bind(payload_json)
-    .bind(event.sentiment)
-    .bind(event.risk_score)
-    .bind(event.enriched_at.as_deref())
-    .bind(event.actor_id.as_deref())
-    .bind(event.actor_name.as_deref())
-    .bind(event.title.as_deref())
-    .bind(event.event_type.as_deref())
-    .bind(event.repo.as_deref())
-    .bind(event.pr_number)
-    .bind(event.pr_state.as_deref())
-    .bind(event.url.as_deref())
-    .bind(event.merged_at.as_deref())
-    .bind(event.pr_draft)
-    .bind(event.pr_blocked)
-    .bind(event.pr_updated_at.as_deref())
-    .execute(pool)
-    .await?;
+            pr_updated_at = EXCLUDED.pr_updated_at,
+            area = EXCLUDED.area,
+            ai_assisted = EXCLUDED.ai_assisted,
+            review_state = EXCLUDED.review_state,
+            ci_status = EXCLUDED.ci_status,
+            branch = EXCLUDED.branch,
+            opened_at = EXCLUDED.opened_at,
+            resolved_at = EXCLUDED.resolved_at,
+            issue_status_category = EXCLUDED.issue_status_category
+        "#;
+
+async fn persist_event(pool: &PgPool, event: &RawEvent) -> Result<(), sqlx::Error> {
+    let _latency = telemetry::LatencyGuard::store();
+    let payload_json = event.payload.to_string();
+    let conflict = if event.dedupe_key.is_some() {
+        "(dedupe_key) WHERE dedupe_key IS NOT NULL"
+    } else {
+        "(id)"
+    };
+    let sql = PERSIST_EVENT_SQL.replace("{conflict}", conflict);
+    sqlx::query(&sql)
+        .bind(&event.id)
+        .bind(&event.source)
+        .bind(payload_json)
+        .bind(event.sentiment)
+        .bind(event.risk_score)
+        .bind(event.enriched_at.as_deref())
+        .bind(event.actor_id.as_deref())
+        .bind(event.actor_name.as_deref())
+        .bind(event.title.as_deref())
+        .bind(event.event_type.as_deref())
+        .bind(event.repo.as_deref())
+        .bind(event.pr_number)
+        .bind(event.pr_state.as_deref())
+        .bind(event.url.as_deref())
+        .bind(event.merged_at.as_deref())
+        .bind(event.pr_draft)
+        .bind(event.pr_blocked)
+        .bind(event.pr_updated_at.as_deref())
+        .bind(event.dedupe_key.as_deref())
+        .bind(event.area.as_deref())
+        .bind(event.ai_assisted)
+        .bind(event.review_state.as_deref())
+        .bind(event.ci_status.as_deref())
+        .bind(event.branch.as_deref())
+        .bind(event.opened_at.as_deref())
+        .bind(event.resolved_at.as_deref())
+        .bind(event.issue_status_category.as_deref())
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -742,6 +796,8 @@ async fn main() {
         .route("/events", get(list_events))
         .route("/api/pull-requests", get(list_pull_requests))
         .route("/pull-requests", get(list_pull_requests))
+        .route("/api/source-freshness", get(manager_signals::source_freshness))
+        .route("/api/manager/questions", get(manager_signals::manager_questions))
         .route("/api/brain/refresh", post(brain_refresh_stub))
         .route("/brain/refresh", post(brain_refresh_stub))
         .route("/api/events/stream", get(events_stream))

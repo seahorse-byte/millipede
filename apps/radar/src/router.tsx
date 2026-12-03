@@ -2,6 +2,7 @@ import { createRootRoute, createRoute, createRouter } from "@tanstack/solid-rout
 import { RootLayout } from "./RootLayout";
 import { Dashboard } from "./pages/Dashboard";
 import { OneOnOnePortal } from "./pages/OneOnOnePortal";
+import { Leadership } from "./pages/Leadership";
 
 const rootRoute = createRootRoute({
   component: RootLayout,
@@ -19,7 +20,13 @@ const oneOnOneRoute = createRoute({
   component: OneOnOnePortal,
 });
 
-const routeTree = rootRoute.addChildren([dashboardRoute, oneOnOneRoute]);
+const leadershipRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/leadership",
+  component: Leadership,
+});
+
+const routeTree = rootRoute.addChildren([dashboardRoute, oneOnOneRoute, leadershipRoute]);
 
 export const router = createRouter({ routeTree });
 

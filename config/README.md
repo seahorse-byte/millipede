@@ -73,3 +73,21 @@ Lists repos, Jira projects, and Slack channels to sync for your team. Used by `p
 Current team repos: `Probely/probely-website`, `snyk/saw-mcp`, `Probely/securityheaders` (GitHub). GitLab: `probely/saw-agent-skills`, `probely/enterprise-frontend`, `probely/ninja-onboarding-runner` (aligned with pr-radar). Refine the list manually or run `pnpm sync:roster --sync-repos` to merge GitHub repos from the team.
 
 See `scripts/connectors/README.md` and `.env.example` for token setup.
+
+## Manager signals (`team-sources.json`)
+
+These keys drive the Leadership view. See `docs/manager-questions.md` for definitions.
+
+| Key | Type | Purpose |
+|-----|------|---------|
+| `areas` | object | Map repo path (`owner/name`), GitLab project path, or Jira project key → team area (for example `"snyk/saw-mcp": "saw"`). Exact match, case-insensitive. Unmapped items are `unassigned`. Empty means the area signals stay gated. |
+| `ai_assisted_labels` | string[] | PR/MR labels that mark a change as AI-assisted (default `["ai-assisted"]`). Label the PRs you want counted. |
+| `ci.branch` | string | Default branch whose CI runs feed the reliability signal (default `main`). |
+| `adr.dir` | string | Repo directory of Architecture Decision Records (default `docs/adr`). Set to `""` to disable. |
+| `adr.area` | string | Optional area to tag ADRs with. |
+| `jira.projects` / `jira.jql` | keys / string | Jira scope. Either a list of project keys or a raw JQL string. The connector reads `jira.jql` only when you set it. |
+
+Environment variables (`.env.local` or 1Password):
+
+- `JIRA_SITE` (for example `https://yourorg.atlassian.net`), `JIRA_EMAIL`, `JIRA_API_TOKEN`: required for the Jira connector. The `jira.site` field above is not read.
+- `RADAR_EXPECTED_SOURCES`: comma-separated streams that must be fresh for the overall freshness to read `fresh` (default `github:pr,gitlab:pr`). Example: `github:pr,gitlab:pr,github:ci,jira:issue`.

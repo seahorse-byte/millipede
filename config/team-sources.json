@@ -26,5 +26,14 @@
   "slack": {
     "channels": [],
     "include_dms": false
+  },
+  "areas": {},
+  "ai_assisted_labels": ["ai-assisted"],
+  "ci": {
+    "branch": "main"
+  },
+  "adr": {
+    "dir": "docs/adr",
+    "area": ""
   }
 }

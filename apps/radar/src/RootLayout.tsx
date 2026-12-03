@@ -27,7 +27,11 @@ function NavIcon(props: { d: string }) {
 export function RootLayout() {
   const clock = useClock();
   const route = useRouterState({ select: (s) => s.location.pathname });
-  const pageTitle = () => (route() === "/1on1" ? "1:1 Portal" : "Dashboard");
+  const pageTitle = () => {
+    if (route() === "/1on1") return "1:1 Portal";
+    if (route() === "/leadership") return "Leadership";
+    return "Dashboard";
+  };
 
   return (
     <div class="app-shell">
@@ -52,6 +56,10 @@ export function RootLayout() {
           <Link to="/1on1" activeProps={{ class: "active" }}>
             <NavIcon d="M12 3l8 4v6c0 5-3.5 8-8 8s-8-3-8-8V7l8-4z" />
             1:1 Portal
+          </Link>
+          <Link to="/leadership" activeProps={{ class: "active" }}>
+            <NavIcon d="M4 19V5m0 14h16M8 15l3-4 3 2 5-6" />
+            Leadership
           </Link>
         </nav>
 
